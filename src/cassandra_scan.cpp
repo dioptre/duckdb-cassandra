@@ -9,6 +9,50 @@
 namespace duckdb {
 namespace cassandra {
 
+// Decode a Cassandra big-endian signed varint byte array to a decimal string.
+// scale == 0 → integer; scale > 0 → N decimal places; scale < 0 → multiply by 10^|scale|.
+static std::string cassandra_decimal_to_string(const cass_byte_t* data, size_t size, cass_int32_t scale) {
+    if (size == 0) return "0";
+
+    bool negative = (data[0] & 0x80) != 0;
+
+    // Reconstruct signed int64 via big-endian two's complement (covers most practical values).
+    if (size <= 8) {
+        uint64_t val_u = negative ? ~0ULL : 0ULL;
+        for (size_t i = 0; i < size; i++) {
+            val_u = (val_u << 8) | data[i];
+        }
+        int64_t unscaled = static_cast<int64_t>(val_u);
+
+        if (scale <= 0) {
+            int64_t multiplier = 1;
+            for (int s = 0; s < -scale && s < 18; s++) multiplier *= 10;
+            return std::to_string(unscaled * multiplier);
+        }
+
+        bool neg = unscaled < 0;
+        uint64_t abs_val = neg ? (unscaled == INT64_MIN ? (uint64_t)INT64_MAX + 1 : (uint64_t)(-unscaled))
+                                : (uint64_t)unscaled;
+        std::string digits = std::to_string(abs_val);
+
+        if ((int)digits.size() <= scale) {
+            std::string padding(scale - (int)digits.size(), '0');
+            return (neg ? "-0." : "0.") + padding + digits;
+        }
+        size_t int_len = digits.size() - scale;
+        return (neg ? "-" : "") + digits.substr(0, int_len) + "." + digits.substr(int_len);
+    }
+
+    // Fallback for very large varints: hex representation.
+    std::string hex = negative ? "-0x" : "0x";
+    for (size_t i = 0; i < size; i++) {
+        char buf[3];
+        snprintf(buf, sizeof(buf), "%02x", data[i]);
+        hex += buf;
+    }
+    return hex;
+}
+
 // CassandraScanBindData is now defined in cassandra_scan.hpp
 
 struct CassandraScanGlobalState : public GlobalTableFunctionState {
@@ -569,15 +613,7 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                                 const cass_byte_t* varint_data;
                                 size_t varint_size;
                                 cass_value_get_bytes(value, &varint_data, &varint_size);
-                                string_val = "varint(";
-                                for (size_t i = 0; i < std::min(varint_size, (size_t)8); i++) {
-                                    if (i > 0) string_val += " ";
-                                    char hex[3];
-                                    snprintf(hex, sizeof(hex), "%02x", varint_data[i]);
-                                    string_val += hex;
-                                }
-                                if (varint_size > 8) string_val += "...";
-                                string_val += ")";
+                                string_val = cassandra_decimal_to_string(varint_data, varint_size, 0);
                                 break;
                             }
                             case CASS_VALUE_TYPE_DECIMAL: {
@@ -585,7 +621,7 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                                 size_t decimal_size;
                                 cass_int32_t scale;
                                 cass_value_get_decimal(value, &decimal_data, &decimal_size, &scale);
-                                string_val = "decimal(scale=" + std::to_string(scale) + ")";
+                                string_val = cassandra_decimal_to_string(decimal_data, decimal_size, scale);
                                 break;
                             }
                             case CASS_VALUE_TYPE_DATE: {

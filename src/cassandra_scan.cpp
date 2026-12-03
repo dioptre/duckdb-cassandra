@@ -198,11 +198,22 @@ static unique_ptr<FunctionData> CassandraScanBind(ClientContext &context, TableF
             }
             
             cass_result_free(result);
+        } else {
+            const char* message;
+            size_t message_length;
+            cass_future_error_message(result_future, &message, &message_length);
+            string error_message(message, message_length);
+            cass_future_free(result_future);
+            cass_statement_free(statement);
+            throw BinderException("Failed to get schema for table '%s': %s",
+                                table_name.c_str(), error_message.c_str());
         }
         
         cass_future_free(result_future);
         cass_statement_free(statement);
         
+    } catch (const BinderException&) {
+        throw;
     } catch (const std::exception& e) {
         throw BinderException("Failed to get schema for table '%s': %s", 
                             table_name.c_str(), e.what());
@@ -344,7 +355,6 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
             
             // Only process non-NULL values
             LogicalType expected_type = vector.GetType();
-            CassValueType value_type = cass_value_type(value);
             
             switch (expected_type.id()) {
                     case LogicalTypeId::UUID: {
@@ -421,8 +431,8 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                         auto data_ptr = FlatVector::GetData<date_t>(vector);
                         cass_uint32_t date_val;
                         cass_value_get_uint32(value, &date_val);
-                        // Cassandra DATE is days since epoch (1970-01-01)
-                        data_ptr[row_count] = date_t(date_val);
+                        // Cassandra DATE is an unsigned day count with 2^31 = 1970-01-01
+                        data_ptr[row_count] = date_t(static_cast<int32_t>(static_cast<int64_t>(date_val) - (1LL << 31)));
                         break;
                     }
                     case LogicalTypeId::TIME: {
@@ -444,192 +454,8 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                     case LogicalTypeId::VARCHAR:
                     default: {
                         auto data_ptr = FlatVector::GetData<string_t>(vector);
-                        string string_val;
-                        
-                        switch (value_type) {
-                            case CASS_VALUE_TYPE_ASCII:
-                            case CASS_VALUE_TYPE_TEXT:
-                            case CASS_VALUE_TYPE_VARCHAR: {
-                                const char* str_val;
-                                size_t str_len;
-                                cass_value_get_string(value, &str_val, &str_len);
-                                string_val = string(str_val, str_len);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_UUID:
-                            case CASS_VALUE_TYPE_TIMEUUID: {
-                                CassUuid uuid_val;
-                                cass_value_get_uuid(value, &uuid_val);
-                                char uuid_str[CASS_UUID_STRING_LENGTH];
-                                cass_uuid_string(uuid_val, uuid_str);
-                                string_val = string(uuid_str);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_MAP: {
-                                string_val = "{";
-                                CassIterator* map_iterator = cass_iterator_from_map(value);
-                                bool first = true;
-                                while (cass_iterator_next(map_iterator)) {
-                                    if (!first) string_val += ", ";
-                                    first = false;
-                                    
-                                    const CassValue* key = cass_iterator_get_map_key(map_iterator);
-                                    const CassValue* val = cass_iterator_get_map_value(map_iterator);
-                                    
-                                    const char* key_str;
-                                    size_t key_len;
-                                    cass_value_get_string(key, &key_str, &key_len);
-                                    
-                                    const char* val_str;
-                                    size_t val_len;
-                                    cass_value_get_string(val, &val_str, &val_len);
-                                    
-                                    string_val += "'" + string(key_str, key_len) + "': '" + string(val_str, val_len) + "'";
-                                }
-                                string_val += "}";
-                                cass_iterator_free(map_iterator);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_BOOLEAN: {
-                                cass_bool_t bool_val;
-                                cass_value_get_bool(value, &bool_val);
-                                string_val = bool_val ? "true" : "false";
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_LIST: {
-                                string_val = "[";
-                                CassIterator* list_iterator = cass_iterator_from_collection(value);
-                                bool first = true;
-                                while (cass_iterator_next(list_iterator)) {
-                                    if (!first) string_val += ", ";
-                                    first = false;
-                                    
-                                    const CassValue* item = cass_iterator_get_value(list_iterator);
-                                    const char* item_str;
-                                    size_t item_len;
-                                    cass_value_get_string(item, &item_str, &item_len);
-                                    string_val += "'" + string(item_str, item_len) + "'";
-                                }
-                                string_val += "]";
-                                cass_iterator_free(list_iterator);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_INT: {
-                                cass_int32_t int_val;
-                                cass_value_get_int32(value, &int_val);
-                                string_val = std::to_string(int_val);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_DOUBLE: {
-                                cass_double_t double_val;
-                                cass_value_get_double(value, &double_val);
-                                string_val = std::to_string(double_val);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_BIGINT: {
-                                cass_int64_t bigint_val;
-                                cass_value_get_int64(value, &bigint_val);
-                                string_val = std::to_string(bigint_val);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_FLOAT: {
-                                cass_float_t float_val;
-                                cass_value_get_float(value, &float_val);
-                                string_val = std::to_string(float_val);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_TINY_INT: {
-                                cass_int8_t tiny_val;
-                                cass_value_get_int8(value, &tiny_val);
-                                string_val = std::to_string(tiny_val);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_SMALL_INT: {
-                                cass_int16_t small_val;
-                                cass_value_get_int16(value, &small_val);
-                                string_val = std::to_string(small_val);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_BLOB: {
-                                const cass_byte_t* blob_data;
-                                size_t blob_size;
-                                cass_value_get_bytes(value, &blob_data, &blob_size);
-                                string_val = "blob(";
-                                for (size_t i = 0; i < std::min(blob_size, (size_t)8); i++) {
-                                    if (i > 0) string_val += " ";
-                                    char hex[3];
-                                    snprintf(hex, sizeof(hex), "%02x", blob_data[i]);
-                                    string_val += hex;
-                                }
-                                if (blob_size > 8) string_val += "...";
-                                string_val += ")";
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_VARINT: {
-                                const cass_byte_t* varint_data;
-                                size_t varint_size;
-                                cass_value_get_bytes(value, &varint_data, &varint_size);
-                                string_val = "varint(";
-                                for (size_t i = 0; i < std::min(varint_size, (size_t)8); i++) {
-                                    if (i > 0) string_val += " ";
-                                    char hex[3];
-                                    snprintf(hex, sizeof(hex), "%02x", varint_data[i]);
-                                    string_val += hex;
-                                }
-                                if (varint_size > 8) string_val += "...";
-                                string_val += ")";
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_DECIMAL: {
-                                const cass_byte_t* decimal_data;
-                                size_t decimal_size;
-                                cass_int32_t scale;
-                                cass_value_get_decimal(value, &decimal_data, &decimal_size, &scale);
-                                string_val = "decimal(scale=" + std::to_string(scale) + ")";
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_DATE: {
-                                cass_uint32_t date_val;
-                                cass_value_get_uint32(value, &date_val);
-                                string_val = "date(" + std::to_string(date_val) + ")";
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_TIME: {
-                                cass_int64_t time_val;
-                                cass_value_get_int64(value, &time_val);
-                                string_val = "time(" + std::to_string(time_val) + ")";
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_INET: {
-                                CassInet inet_val;
-                                cass_value_get_inet(value, &inet_val);
-                                char inet_str[CASS_INET_STRING_LENGTH];
-                                cass_inet_string(inet_val, inet_str);
-                                string_val = string(inet_str);
-                                break;
-                            }
-                            case CASS_VALUE_TYPE_TIMESTAMP: {
-                                cass_int64_t timestamp_ms;
-                                cass_value_get_int64(value, &timestamp_ms);
-                                time_t time_sec = timestamp_ms / 1000;
-                                int ms_part = timestamp_ms % 1000;
-                                struct tm* utc_tm = gmtime(&time_sec);
-                                char timestamp_str[64];
-                                snprintf(timestamp_str, sizeof(timestamp_str), "%04d-%02d-%02d %02d:%02d:%02d.%03d000+0000",
-                                       utc_tm->tm_year + 1900, utc_tm->tm_mon + 1, utc_tm->tm_mday,
-                                       utc_tm->tm_hour, utc_tm->tm_min, utc_tm->tm_sec, ms_part);
-                                string_val = string(timestamp_str);
-                                break;
-                            }
-                            default:
-                                if (cass_value_is_null(value)) {
-                                    string_val = "";
-                                } else {
-                                    string_val = "<unknown_type:" + std::to_string(static_cast<int>(value_type)) + ">";
-                                }
-                                break;
-                        }
-                        
+                        string string_val = CassandraTypeMapper::CassValueToString(value, false);
+
                         data_ptr[row_count] = StringVector::AddString(vector, string_val);
                         break;
                     }
@@ -833,11 +659,22 @@ static unique_ptr<FunctionData> CassandraQueryBind(ClientContext &context, Table
             }
             
             cass_result_free(result);
+        } else {
+            const char* message;
+            size_t message_length;
+            cass_future_error_message(result_future, &message, &message_length);
+            string error_message(message, message_length);
+            cass_future_free(result_future);
+            cass_statement_free(statement);
+            throw BinderException("Failed to execute CQL query '%s': %s",
+                                query.c_str(), error_message.c_str());
         }
         
         cass_future_free(result_future);
         cass_statement_free(statement);
         
+    } catch (const BinderException&) {
+        throw;
     } catch (const std::exception& e) {
         throw BinderException("Failed to execute CQL query '%s': %s", 
                             query.c_str(), e.what());

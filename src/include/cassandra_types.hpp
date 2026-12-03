@@ -20,6 +20,9 @@ public:
     // Convert CassValue to DuckDB Value
     static Value CassValueToDuckDBValue(const CassValue* value, const LogicalType& target_type);
     
+    // Format a CassValue as cqlsh-like text (collections, UDTs and tuples recursively)
+    static std::string CassValueToString(const CassValue* value, bool quote_text);
+    
     // Get type name for debugging
     static std::string GetCassandraTypeName(CassValueType cass_type);
     

@@ -1,4 +1,5 @@
 #include "cassandra_catalog.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "cassandra_schema_entry.hpp"
 #include "../include/cassandra_client.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -58,20 +59,64 @@ optional_ptr<SchemaCatalogEntry> CassandraCatalog::LookupSchema(CatalogTransacti
         schema_name = config.keyspace.empty() ? "sfpla" : config.keyspace;
     }
     
-    auto keyspace_ref = client->GetKeyspace(schema_name);
-    CreateSchemaInfo schema_info;
-    schema_info.schema = schema_name;
-    return make_uniq<CassandraSchemaEntry>(*this, schema_info, keyspace_ref).release();
+    {
+        lock_guard<mutex> guard(schemas_lock);
+        auto it = schemas.find(schema_name);
+        if (it != schemas.end()) {
+            return it->second.get();
+        }
+    }
+    
+    // Resolve the exact keyspace name: exact match first, else a unique case-insensitive match
+    string keyspace_name = schema_name;
+    bool ambiguous = false;
+    bool found = false;
+    for (const auto &ks : client->GetKeyspaces()) {
+        if (ks.keyspace_name == schema_name) {
+            keyspace_name = ks.keyspace_name;
+            found = true;
+            ambiguous = false;
+            break;
+        }
+        if (StringUtil::CIEquals(ks.keyspace_name, schema_name)) {
+            ambiguous = found;
+            keyspace_name = ks.keyspace_name;
+            found = true;
+        }
+    }
+    if (ambiguous) {
+        keyspace_name = schema_name;
+    }
+    return &GetOrCreateSchema(schema_name, keyspace_name);
 }
 
 void CassandraCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
     auto keyspaces = client->GetKeyspaces();
+    vector<reference<SchemaCatalogEntry>> entries;
     for (const auto& ks : keyspaces) {
-        CreateSchemaInfo schema_info;
-        schema_info.schema = ks.keyspace_name;
-        auto schema_entry = make_uniq<CassandraSchemaEntry>(*this, schema_info, ks);
-        callback(*schema_entry);
+        entries.push_back(GetOrCreateSchema(ks.keyspace_name, ks.keyspace_name));
     }
+    
+    // Invoke callbacks outside the lock; the entries are owned by this catalog
+    for (auto &entry : entries) {
+        callback(entry.get());
+    }
+}
+
+SchemaCatalogEntry &CassandraCatalog::GetOrCreateSchema(const string &schema_name, const string &keyspace_name) {
+    lock_guard<mutex> guard(schemas_lock);
+    auto it = schemas.find(schema_name);
+    if (it != schemas.end()) {
+        return *it->second;
+    }
+    
+    auto keyspace_ref = client->GetKeyspace(keyspace_name);
+    CreateSchemaInfo schema_info;
+    schema_info.schema = schema_name;
+    auto schema_entry = make_uniq<CassandraSchemaEntry>(*this, schema_info, keyspace_ref);
+    auto &result = *schema_entry;
+    schemas[schema_name] = std::move(schema_entry);
+    return result;
 }
 
 void CassandraCatalog::DropSchema(ClientContext &context, DropInfo &info) {

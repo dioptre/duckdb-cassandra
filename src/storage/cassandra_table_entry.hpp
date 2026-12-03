@@ -17,6 +17,9 @@ public:
     
     TableStorageInfo GetStorageInfo(ClientContext &context) override;
 
+    // No rowid/empty virtual columns: the scan has no projection pushdown, so count(*) must read column 0
+    virtual_column_map_t GetVirtualColumns() const override;
+
 private:
     CassandraTableRef table_ref;
 };

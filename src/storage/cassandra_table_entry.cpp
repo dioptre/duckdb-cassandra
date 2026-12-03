@@ -1,4 +1,5 @@
 #include "cassandra_table_entry.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "cassandra_catalog.hpp"
 #include "../include/cassandra_scan.hpp"
 
@@ -18,7 +19,10 @@ TableFunction CassandraTableEntry::GetScanFunction(ClientContext &context, uniqu
     // Create bind data for this specific table
     auto cassandra_bind_data = make_uniq<CassandraScanBindData>();
     cassandra_bind_data->table_ref = table_ref;
-    
+    // table_ref holds the exact Cassandra names; quote them so mixed-case names survive CQL case folding
+    cassandra_bind_data->table_ref.keyspace_name = "\"" + StringUtil::Replace(table_ref.keyspace_name, "\"", "\"\"") + "\"";
+    cassandra_bind_data->table_ref.table_name = "\"" + StringUtil::Replace(table_ref.table_name, "\"", "\"\"") + "\"";
+
     // Get the connection config and shared client from the catalog
     auto &cassandra_catalog = catalog.Cast<CassandraCatalog>();
     cassandra_bind_data->config = cassandra_catalog.config;
@@ -37,6 +41,10 @@ TableStorageInfo CassandraTableEntry::GetStorageInfo(ClientContext &context) {
     info.cardinality = 0;
     info.index_info = vector<IndexInfo>();
     return info;
+}
+
+virtual_column_map_t CassandraTableEntry::GetVirtualColumns() const {
+    return virtual_column_map_t();
 }
 
 } // namespace cassandra

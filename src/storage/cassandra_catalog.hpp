@@ -3,7 +3,10 @@
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "../include/cassandra_utils.hpp"
+#include "cassandra_schema_entry.hpp"
 
 // Forward declaration
 namespace duckdb { namespace cassandra { class CassandraClient; } }
@@ -65,7 +68,13 @@ public:
     shared_ptr<CassandraClient> GetSharedClient() const;
     
 private:
+    // Returns the cached schema entry for schema_name (the name as looked up), creating it on first use
+    // for keyspace_name (the exact Cassandra keyspace name)
+    SchemaCatalogEntry &GetOrCreateSchema(const string &schema_name, const string &keyspace_name);
+
     shared_ptr<class CassandraClient> client;
+    mutex schemas_lock;
+    case_insensitive_map_t<unique_ptr<CassandraSchemaEntry>> schemas;
 };
 
 } // namespace cassandra

@@ -4,6 +4,7 @@
 #include "duckdb.hpp"
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/parser/constraint.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
 
 #include <iostream>
 #include <string>

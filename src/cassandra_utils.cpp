@@ -2,6 +2,7 @@
 #include "storage/cassandra_catalog.hpp"
 #include "storage/cassandra_transaction.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include <sstream>
 
 namespace duckdb {

@@ -6,6 +6,16 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/scalar_function.hpp"
 
+// DuckDB 1.5 replaced DBConfig::storage_extensions with StorageExtension::Register;
+// extension_callback_manager.hpp first ships in 1.5.0, so its presence marks the new API.
+#define CASSANDRA_DUCKDB_HAS_STORAGE_EXTENSION_REGISTER 0
+#if defined(__has_include)
+#if __has_include("duckdb/main/extension_callback_manager.hpp")
+#undef CASSANDRA_DUCKDB_HAS_STORAGE_EXTENSION_REGISTER
+#define CASSANDRA_DUCKDB_HAS_STORAGE_EXTENSION_REGISTER 1
+#endif
+#endif
+
 #include "cassandra_attach.hpp"
 #include "cassandra_client.hpp"
 #include "cassandra_extension.hpp"
@@ -28,8 +38,11 @@ static void LoadInternal(ExtensionLoader &loader) {
     loader.RegisterFunction(cassandra_query_function);
 
     auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
-    auto storage_ext = make_uniq<cassandra::CassandraStorageExtension>();
-    config.storage_extensions["cassandra"] = std::move(storage_ext);
+#if CASSANDRA_DUCKDB_HAS_STORAGE_EXTENSION_REGISTER
+    StorageExtension::Register(config, "cassandra", make_shared_ptr<cassandra::CassandraStorageExtension>());
+#else
+    config.storage_extensions["cassandra"] = make_uniq<cassandra::CassandraStorageExtension>();
+#endif
     config.AddExtensionOption("cassandra_contact_points",
                               "Comma-separated list of Cassandra contact points",
                               LogicalType::VARCHAR,
